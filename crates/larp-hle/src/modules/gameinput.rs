@@ -419,8 +419,14 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads (joined) and keyboard. While the menu takes the
 /// input the title gets a pad at rest and no keys.
-fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
+fn menu_input(mut pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
     use crate::settings as menu;
+    let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
+    let (swallowed_keys, swallowed_pad) =
+        menu::filter_closed_inputs(&raw_vks, active_pad_controls(pad));
+    keys.retain(|key| !swallowed_keys.contains(&key.virtual_key));
+    pad = filter_pad_controls(pad, swallowed_pad);
+
     // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down.
     const KEYS: [(u8, u32); 11] = [
         (0x79, menu::TOGGLE),
@@ -456,9 +462,9 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
             held |= action;
         }
     }
-    let anything = !keys.is_empty() || pad.pressed();
     let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
-    let taken = menu::input_with_keys(held, anything, &raw_vks);
+    let pad_active = active_pad_controls(pad);
+    let taken = menu::input_with_keys(held, &raw_vks, pad_active);
     keys.retain(|key| key.virtual_key != 0x76);
     mnk::MENU_OPEN.store(taken, Ordering::Relaxed);
     mnk::update_pad_cursor(pad.pressed(), !raw_vks.is_empty());
@@ -474,6 +480,71 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
             larp_gpu::framewarp::record_stick(pad.right_x, pad.right_y);
         }
         (pad, keys)
+    }
+}
+
+fn filter_pad_controls(mut pad: PadState, swallowed: u32) -> PadState {
+    pad.buttons &= !swallowed;
+    if swallowed & (1 << 26) != 0 {
+        pad.left_trigger = 0.0;
+    }
+    if swallowed & (1 << 27) != 0 {
+        pad.right_trigger = 0.0;
+    }
+    if swallowed & (1 << 28) != 0 {
+        pad.left_x = 0.0;
+    }
+    if swallowed & (1 << 29) != 0 {
+        pad.left_y = 0.0;
+    }
+    if swallowed & (1 << 30) != 0 {
+        pad.right_x = 0.0;
+    }
+    if swallowed & (1 << 31) != 0 {
+        pad.right_y = 0.0;
+    }
+    pad
+}
+
+fn active_pad_controls(pad: PadState) -> u32 {
+    [
+        pad.left_trigger > 0.25,
+        pad.right_trigger > 0.25,
+        pad.left_x.abs() > 0.25,
+        pad.left_y.abs() > 0.25,
+        pad.right_x.abs() > 0.25,
+        pad.right_y.abs() > 0.25,
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(pad.buttons, |active, (index, down)| {
+        if down {
+            active | (1 << (26 + index))
+        } else {
+            active
+        }
+    })
+}
+
+#[cfg(test)]
+mod menu_input_filter_tests {
+    use super::*;
+
+    #[test]
+    fn closed_menu_filters_only_the_inputs_held_at_close() {
+        let pad = PadState {
+            buttons: A | B,
+            left_trigger: 0.8,
+            left_x: 0.7,
+            right_x: -0.6,
+            ..Default::default()
+        };
+        let filtered = filter_pad_controls(pad, A | (1 << 26) | (1 << 28));
+
+        assert_eq!(filtered.buttons, B);
+        assert_eq!(filtered.left_trigger, 0.0);
+        assert_eq!(filtered.left_x, 0.0);
+        assert_eq!(filtered.right_x, -0.6);
     }
 }
 
