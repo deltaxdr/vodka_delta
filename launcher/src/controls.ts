@@ -412,6 +412,9 @@ export const keybindGroups: KeybindGroupMeta[] = [
       { key: 'AircraftYawRight', label: 'Aircraft Yaw Right', pad: 'Air B', description: 'Rudder yaw right while flying planes, helicopters, or blimps (E by default).' },
       { key: 'AircraftPitchForward', label: 'Aircraft Pitch Forward', pad: 'LS Up', description: 'Lower the nose. Bind both pitch directions to use forward/back for throttle.' },
       { key: 'AircraftPitchBack', label: 'Aircraft Pitch Back', pad: 'LS Down', description: 'Raise the nose. Clear either pitch direction to restore forward/back for pitch.' },
+      { key: 'AircraftRollLeft', label: 'Aircraft Roll Left', pad: 'LS Left', description: 'Bank left while piloting. Bind both roll directions to use left/right for roll instead of yaw.' },
+      { key: 'AircraftRollRight', label: 'Aircraft Roll Right', pad: 'LS Right', description: 'Bank right while piloting. Bind both roll directions to replace the shared movement axis in flight.' },
+      { key: 'AircraftFire', label: 'Aircraft Fire Override', pad: 'Air RB', description: 'Optional aircraft-only fire key, independent of yaw. Leave unbound to keep the default fire mapping.' },
       { key: 'AircraftGear', label: 'Aircraft Landing Gear', pad: 'LS', description: 'Toggle landing gear while piloting. This key takes priority over Quick Throw.' },
     ],
   },
@@ -551,7 +554,7 @@ export const friendlyDescriptions: Record<string, string> = {
   upscaler_mode: 'Choose Quality for detail, Performance for speed or DLAA for native resolution.',
   ray_reconstruction: 'Uses DLSS to reduce noise in reflections and lighting.',
   upscaler_sharpening: 'Adjusts edge sharpness after upscaling.',
-  upscaler_sharpener: 'RCAS reduces halos. CAS brings out fine detail.',
+  upscaler_sharpener: 'NIS is the default DLSS sharpener and can emphasize bright-edge halos and bloom. RCAS is more restrained; CAS brings out fine detail.',
   frame_generation: 'Adds extra frames for smoother motion. DLSS 5×, 6× and Dynamic require a GeForce RTX 50 Series GPU and compatible driver.',
   frame_generator: 'DLSS needs an RTX card. FSR works on most GPUs. Dynamic MFG uses the DLSS frame generator.',
   reflex: 'Reduces the delay between input and what you see.',
@@ -616,7 +619,8 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'xess', label: 'XeSS' },
   ],
   upscaler_sharpener: [
-    { value: 'default', label: 'RCAS', matches: ['default', 'rcas'] },
+    { value: 'default', label: 'NIS', matches: ['default', 'nis'] },
+    { value: 'rcas', label: 'RCAS' },
     { value: 'cas', label: 'CAS' },
   ],
   frame_generation: [

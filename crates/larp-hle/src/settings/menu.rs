@@ -1,9 +1,9 @@
 //! The settings menu over the game: toggled with F10, driven by a pad's
 //! d-pad or left stick, A and B and the shoulders, or by the keyboard's
 //! arrows, Enter, Escape, Tab and the page keys (`crate::modules::gameinput`
-//! gives the buttons held at each of its polls). While it is open, and
-//! until everything is let go after it closes, the title is given no pad
-//! or keyboard input. Drawn by `larp_gpu::overlay`.
+//! gives the buttons held at each of its polls). The menu captures input while
+//! open. On close, held inputs are filtered until release, with a short bounded
+//! grace period for handoff. Drawn by `larp_gpu::overlay`.
 
 mod fov;
 
@@ -204,8 +204,10 @@ pub(super) struct Menu {
     held: u32,
     /// The direction repeating and when it repeats next.
     repeat: Option<(u32, Instant)>,
-    /// Closed, and the title gets nothing until all is let go.
-    swallow: bool,
+    /// Bound the handoff after closing, while filtering only close-time inputs.
+    swallow: Option<Instant>,
+    swallow_keys: Vec<u8>,
+    swallow_pad: u32,
     /// A line for the next panel (status / feedback note).
     note: Option<String>,
 }
@@ -249,13 +251,16 @@ fn step_choice(def: &larp_game::settings::Setting, from: usize, step: usize, n: 
 
 /// The menu's share of a poll of the input (without raw keyboard keys).
 pub fn input(held: u32, anything: bool) -> bool {
-    input_with_keys(held, anything, &[])
+    input_with_inputs(held, anything, &[], 0)
 }
 
-/// The menu's share of a poll of the input: `held` actions, `anything` pressed,
-/// and `raw_vks` (currently held keyboard virtual keys for live key rebinding).
+/// The menu's share of a poll: held actions, keyboard keys, and active pad controls.
 /// Returns true if the title is to get no input from this poll.
-pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+pub fn input_with_keys(held: u32, raw_vks: &[u8], pad_active: u32) -> bool {
+    input_with_inputs(held, !raw_vks.is_empty() || pad_active != 0, raw_vks, pad_active)
+}
+
+fn input_with_inputs(held: u32, anything: bool, raw_vks: &[u8], pad_active: u32) -> bool {
     let mut guard = state();
     let Some(s) = guard.as_mut() else {
         return false;
@@ -320,7 +325,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         if let Some(vk) = key_vk {
             mnk::set_capturing_rebind(false);
             if vk == 0x79 /* VK_F10 */ {
-                close(s);
+                close_with_input(s, held, raw_vks, pad_active);
                 s.menu.held = held;
                 return true;
             }
@@ -375,19 +380,23 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     }
     if pressed & TOGGLE != 0 {
         if s.menu.open {
-            close(s);
+            close_with_input(s, held, raw_vks, pad_active);
         } else {
             s.menu.open = true;
-            s.menu.swallow = false;
+            s.menu.swallow = None;
+            s.menu.swallow_keys.clear();
+            s.menu.swallow_pad = 0;
             show(s);
         }
         return true;
     }
     if !s.menu.open {
-        if s.menu.swallow && anything {
-            return true;
+        if let Some(deadline) = s.menu.swallow {
+            if anything && Instant::now() < deadline {
+                return true;
+            }
+            s.menu.swallow = None;
         }
-        s.menu.swallow = false;
         return false;
     }
     let now = Instant::now();
@@ -405,7 +414,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         _ => {}
     }
     if act != 0 {
-        act_on(s, act);
+        act_on_with_input(s, act, held, raw_vks, pad_active);
         if s.menu.open {
             show(s);
         }
@@ -415,7 +424,31 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     true
 }
 
+/// Removes only inputs held when the menu closed.
+pub fn filter_closed_inputs(raw_vks: &[u8], pad_active: u32) -> (Vec<u8>, u32) {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else {
+        return (Vec::new(), 0);
+    };
+    if s.menu.open {
+        return (Vec::new(), 0);
+    }
+
+    swallow_held_inputs(
+        &mut s.menu.swallow_keys,
+        &mut s.menu.swallow_pad,
+        raw_vks,
+        pad_active,
+    )
+}
+
+#[cfg(test)]
 fn close(s: &mut State) {
+    let held = s.menu.held;
+    close_with_input(s, held, &[], 0);
+}
+
+fn close_with_input(s: &mut State, held: u32, raw_vks: &[u8], pad_active: u32) {
     fov::cancel(s);
     s.menu.slider = None;
     mnk::set_capturing_rebind(false);
@@ -426,8 +459,22 @@ fn close(s: &mut State) {
     s.menu.numeric_input = None;
     s.menu.repeat = None;
     s.menu.note = None;
-    s.menu.swallow = true;
+    s.menu.swallow = Some(Instant::now() + Duration::from_secs(2));
+    s.menu.swallow_keys = raw_vks.to_vec();
+    s.menu.swallow_pad = pad_active;
+    s.menu.held = held;
     overlay::hide();
+}
+
+fn swallow_held_inputs(
+    swallow_keys: &mut Vec<u8>,
+    swallow_pad: &mut u32,
+    raw_vks: &[u8],
+    pad_active: u32,
+) -> (Vec<u8>, u32) {
+    swallow_keys.retain(|key| raw_vks.contains(key));
+    *swallow_pad &= pad_active;
+    (swallow_keys.clone(), *swallow_pad)
 }
 
 fn control_choice_count(row: ControlRow) -> usize {
@@ -591,7 +638,7 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
     });
 }
 
-fn act_on_controls(s: &mut State, act: u32) {
+fn act_on_controls(s: &mut State, act: u32, held: u32, raw_vks: &[u8], pad_active: u32) {
     let list = control_rows();
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
     let Some(&row) = list.get(at) else { return };
@@ -646,7 +693,7 @@ fn act_on_controls(s: &mut State, act: u32) {
             _ => s.menu.edit = Some(control_current_idx(row)),
         }
     } else if act & BACK != 0 {
-        close(s);
+        close_with_input(s, held, raw_vks, pad_active);
         return;
     }
 
@@ -660,10 +707,16 @@ fn act_on_controls(s: &mut State, act: u32) {
     }
 }
 
+#[cfg(test)]
 fn act_on(s: &mut State, act: u32) {
+    let held = s.menu.held;
+    act_on_with_input(s, act, held, &[], 0);
+}
+
+fn act_on_with_input(s: &mut State, act: u32, held: u32, raw_vks: &[u8], pad_active: u32) {
     let page = s.menu.page;
     if page == CONTROLS_PAGE {
-        act_on_controls(s, act);
+        act_on_controls(s, act, held, raw_vks, pad_active);
         return;
     }
     let list = on_page(s, page);
@@ -719,7 +772,7 @@ fn act_on(s: &mut State, act: u32) {
             }
         }
     } else if act & BACK != 0 {
-        close(s);
+        close_with_input(s, held, raw_vks, pad_active);
         return;
     }
     let page = s.menu.page;
@@ -1162,6 +1215,22 @@ fn show(s: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_menu_only_swallows_inputs_held_at_close() {
+        let mut keys = vec![0x79, b'W'];
+        let mut pad = (1 << 2) | (1 << 28);
+        assert_eq!(
+            swallow_held_inputs(&mut keys, &mut pad, &[0x79, b'W'], (1 << 2) | (1 << 28)),
+            (vec![0x79, b'W'], (1 << 2) | (1 << 28))
+        );
+
+        assert_eq!(
+            swallow_held_inputs(&mut keys, &mut pad, &[b'W', b'A'], (1 << 28) | (1 << 4)),
+            (vec![b'W'], 1 << 28)
+        );
+        assert_eq!(swallow_held_inputs(&mut keys, &mut pad, &[b'A'], 1 << 4), (Vec::new(), 0));
+    }
 
     #[test]
     fn reflection_quality_waits_for_restart_in_both_directions() {
