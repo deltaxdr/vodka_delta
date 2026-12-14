@@ -9,13 +9,15 @@ mod fov;
 
 use std::time::{Duration, Instant};
 
-use larp_game::settings::{Page, Target, When};
+use larp_game::settings::{
+    DYNAMIC_MFG_MAX_FPS, DYNAMIC_MFG_MIN_FPS, Page, Target, When,
+};
 use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
 use crate::modules::gameinput::mnk;
 use crate::vehicle::AutoCenterMode;
 
-use super::{Pick, QUEUED, State, file, save_choice, state};
+use super::{Pick, QUEUED, State, file, save_choice, save_menu_values, state};
 
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
@@ -56,6 +58,8 @@ const AIM_SENS_STEPS: &[f32] = &[
 ];
 
 const STICK_SENS_STEPS: &[f32] = &[0.045, 0.075, 0.100, 0.135, 0.175, 0.220, 0.280, 0.350];
+const DYNAMIC_MFG_TARGET_KEY: &str = "dynamic_mfg_target";
+const DYNAMIC_MFG_TARGET_FPS_KEY: &str = "dynamic_mfg_target_fps";
 
 #[derive(Clone, Copy, Debug)]
 enum ControlRow {
@@ -68,6 +72,8 @@ enum ControlRow {
     NativeActions,
     WheelWeaponSwitch,
     PromptStyle,
+    DynamicMfgTarget,
+    DynamicMfgTargetFps,
     Bind(usize),
     ResetDefaults,
 }
@@ -83,12 +89,82 @@ fn control_rows() -> Vec<ControlRow> {
         ControlRow::NativeActions,
         ControlRow::WheelWeaponSwitch,
         ControlRow::PromptStyle,
+        ControlRow::DynamicMfgTarget,
+        ControlRow::DynamicMfgTargetFps,
     ];
     for i in 0..mnk::CONTROLS.len() {
         rows.push(ControlRow::Bind(i));
     }
     rows.push(ControlRow::ResetDefaults);
     rows
+}
+
+fn custom_dynamic_mfg_fps(s: &State) -> u32 {
+    s.file
+        .entries()
+        .filter(|entry| entry.key == DYNAMIC_MFG_TARGET_FPS_KEY)
+        .map(|entry| entry.value)
+        .last()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|fps| (DYNAMIC_MFG_MIN_FPS..=DYNAMIC_MFG_MAX_FPS).contains(fps))
+        .or_else(|| {
+            let current = larp_gpu::dlssfg::dynamic_target_fps();
+            (current != 0).then_some(current)
+        })
+        .unwrap_or(120)
+}
+
+fn edit_dynamic_mfg_fps(input: &mut String, keys: &[u8]) {
+    for key in keys {
+        let digit = match key {
+            b'0'..=b'9' => Some(key - b'0'),
+            0x60..=0x69 => Some(key - 0x60),
+            _ => None,
+        };
+        if let Some(digit) = digit {
+            if input.len() < 4 {
+                input.push(char::from(b'0' + digit));
+            }
+        } else if *key == 0x08 {
+            input.pop();
+        }
+    }
+}
+
+fn parse_dynamic_mfg_fps(input: &str) -> Option<u32> {
+    input
+        .parse::<u32>()
+        .ok()
+        .filter(|fps| (DYNAMIC_MFG_MIN_FPS..=DYNAMIC_MFG_MAX_FPS).contains(fps))
+}
+
+fn save_dynamic_mfg_target(s: &mut State, custom: bool, fps: u32) -> bool {
+    let fps = fps.clamp(DYNAMIC_MFG_MIN_FPS, DYNAMIC_MFG_MAX_FPS);
+    let fps_text = fps.to_string();
+    let mode = if custom { "custom" } else { "monitor" };
+    if let Err(error) = save_menu_values(
+        &s.path,
+        &mut s.file,
+        &[
+            (DYNAMIC_MFG_TARGET_KEY, mode),
+            (DYNAMIC_MFG_TARGET_FPS_KEY, &fps_text),
+        ],
+    ) {
+        tracing::warn!(path = %s.path.display(), %error, "settings: Dynamic MFG target not saved");
+        s.menu.note = Some("Could not save Dynamic MFG target in settings.ini.".to_owned());
+        return false;
+    }
+    let target_fps = if custom { fps } else { 0 };
+    larp_gpu::dlssfg::set_dynamic_target_fps(target_fps);
+    s.menu.note = Some(format!(
+        "Dynamic MFG target -> {} (saved settings.ini).",
+        if target_fps == 0 {
+            "monitor refresh rate".to_owned()
+        } else {
+            format!("{target_fps} FPS")
+        }
+    ));
+    true
 }
 
 fn nearest_idx(steps: &[f32], cur: f32) -> usize {
@@ -122,6 +198,8 @@ pub(super) struct Menu {
     rebind: Option<Rebind>,
     /// Swallow keys until all keys are released after a rebind finishes.
     rebind_swallow: bool,
+    numeric_input: Option<String>,
+    raw_keys: Vec<u8>,
     /// What was held at the last poll.
     held: u32,
     /// The direction repeating and when it repeats next.
@@ -182,6 +260,43 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     let Some(s) = guard.as_mut() else {
         return false;
     };
+    let pressed = held & !s.menu.held;
+    let newly_pressed_keys: Vec<u8> = raw_vks
+        .iter()
+        .copied()
+        .filter(|key| !s.menu.raw_keys.contains(key))
+        .collect();
+    s.menu.raw_keys = raw_vks.to_vec();
+    if s.menu.open && pressed & TOGGLE != 0 {
+        s.menu.held = held;
+        close(s);
+        return true;
+    }
+
+    if s.menu.open && s.menu.numeric_input.is_some() {
+        s.menu.held = held;
+        if pressed & BACK != 0 {
+            s.menu.numeric_input = None;
+            s.menu.note = Some("Dynamic MFG target entry cancelled.".to_owned());
+        } else if pressed & CONFIRM != 0 {
+            let value = s.menu.numeric_input.as_deref().and_then(parse_dynamic_mfg_fps);
+            if let Some(fps) = value {
+                if save_dynamic_mfg_target(s, true, fps) {
+                    s.menu.numeric_input = None;
+                }
+            } else {
+                s.menu.note = Some(format!(
+                    "Enter a whole number from {DYNAMIC_MFG_MIN_FPS} to {DYNAMIC_MFG_MAX_FPS} FPS."
+                ));
+            }
+        } else {
+            let input = s.menu.numeric_input.as_mut().unwrap();
+            edit_dynamic_mfg_fps(input, &newly_pressed_keys);
+            s.menu.note = None;
+        }
+        show(s);
+        return true;
+    }
 
     // While listening for a rebind, capture the next keyboard key or Mouse1..Mouse5 click.
     if s.menu.open
@@ -249,7 +364,6 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return true;
     }
 
-    let pressed = held & !s.menu.held;
     s.menu.held = held;
     if pressed & FIRST_PERSON != 0
         && let Some(o) = s.opts.iter().position(|o| o.def.target == Target::FirstPerson)
@@ -309,6 +423,7 @@ fn close(s: &mut State) {
     s.menu.edit = None;
     s.menu.rebind = None;
     s.menu.rebind_swallow = false;
+    s.menu.numeric_input = None;
     s.menu.repeat = None;
     s.menu.note = None;
     s.menu.swallow = true;
@@ -326,7 +441,8 @@ fn control_choice_count(row: ControlRow) -> usize {
         ControlRow::SprintMode => mnk::SprintMode::ALL.len(),
         ControlRow::VehicleAutoCenter => 3,
         ControlRow::PromptStyle => mnk::PromptMode::ALL.len(),
-        ControlRow::Bind(_) | ControlRow::ResetDefaults => 0,
+        ControlRow::DynamicMfgTarget => 2,
+        ControlRow::DynamicMfgTargetFps | ControlRow::Bind(_) | ControlRow::ResetDefaults => 0,
     }
 }
 
@@ -351,7 +467,10 @@ fn control_current_idx(row: ControlRow) -> usize {
             .iter()
             .position(|&m| m == mnk::prompt_mode())
             .unwrap_or(0),
-        ControlRow::Bind(_) | ControlRow::ResetDefaults => 0,
+        ControlRow::DynamicMfgTarget => {
+            usize::from(larp_gpu::dlssfg::dynamic_target_fps() != 0)
+        }
+        ControlRow::DynamicMfgTargetFps | ControlRow::Bind(_) | ControlRow::ResetDefaults => 0,
     }
 }
 
@@ -387,11 +506,20 @@ fn control_choice_text(row: ControlRow, idx: usize) -> String {
             .unwrap_or_default()
             .as_str()
             .to_owned(),
+        ControlRow::DynamicMfgTarget => {
+            if idx == 0 { "monitor refresh" } else { "custom" }.to_owned()
+        }
+        ControlRow::DynamicMfgTargetFps => String::new(),
         ControlRow::Bind(_) | ControlRow::ResetDefaults => String::new(),
     }
 }
 
 fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
+    if matches!(row, ControlRow::DynamicMfgTarget) {
+        let fps = custom_dynamic_mfg_fps(s);
+        save_dynamic_mfg_target(s, idx != 0, fps);
+        return;
+    }
     let file_label = |p: &std::path::Path| {
         p.file_name()
             .and_then(|n| n.to_str())
@@ -455,7 +583,7 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
                 format!("Prompts -> {} (next start, {})", mode.as_str(), file_label(&p))
             })
         }
-        ControlRow::Bind(_) | ControlRow::ResetDefaults => return,
+        ControlRow::DynamicMfgTarget | ControlRow::DynamicMfgTargetFps | ControlRow::Bind(_) | ControlRow::ResetDefaults => return,
     };
     s.menu.note = Some(match res {
         Ok(msg) => msg,
@@ -493,7 +621,11 @@ fn act_on_controls(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (s.menu.page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
-        if !mnk::enabled() {
+        if matches!(row, ControlRow::DynamicMfgTargetFps) {
+            s.menu.numeric_input = Some(String::new());
+            return;
+        }
+        if !mnk::enabled() && !matches!(row, ControlRow::DynamicMfgTarget) {
             s.menu.note = Some("Mouse & Keyboard inactive (check Enabled=1 or bindings.ini syntax).".to_owned());
             return;
         }
@@ -696,7 +828,7 @@ fn title_bar(page: usize) -> Row {
     row(Band::Title, title)
 }
 
-fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'static str) {
+fn control_row_view(r: ControlRow, s: &State) -> (&'static str, String, &'static str, &'static str) {
     match r {
         ControlRow::AimSensitivity => (
             "Aim sensitivity",
@@ -757,6 +889,18 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
             "next start",
             "On-screen icon style: auto (PC key caps with bindings.ini), keys, xbox, or playstation.",
         ),
+        ControlRow::DynamicMfgTarget => (
+            "Dynamic MFG target",
+            control_choice_text(r, control_current_idx(r)),
+            "now",
+            "Choose monitor refresh rate or a custom output FPS for DLSS Dynamic Multi Frame Generation.",
+        ),
+        ControlRow::DynamicMfgTargetFps => (
+            "Custom target FPS",
+            format!("{} FPS", custom_dynamic_mfg_fps(s)),
+            "now",
+            "Enter a custom Dynamic MFG output target from 30 to 1000 FPS. Enter saves; Esc cancels.",
+        ),
         ControlRow::Bind(i) => {
             let m = mnk::CONTROLS[i];
             (m.label, mnk::format_binding(m.key), "rebind", m.about)
@@ -779,7 +923,7 @@ fn show_controls(s: &State) {
     rows.push(row(
         Band::Plain,
         vec![
-            span(1, "Live Mouse & Keyboard (set in-game Controls preset to Classic).", Tone::Dim),
+            span(1, "Live controls and DLSS Dynamic MFG target.", Tone::Dim),
             span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
         ],
     ));
@@ -791,7 +935,7 @@ fn show_controls(s: &State) {
             continue;
         };
         let selected = top + slot == at;
-        let (label, value, when, _) = control_row_view(item);
+        let (label, value, when, _) = control_row_view(item, s);
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let when_tone = match when {
             "next start" => Tone::Later,
@@ -802,6 +946,9 @@ fn show_controls(s: &State) {
         if selected && s.menu.rebind.is_some() {
             spans.push(span(VALUE_AT, "[ Press key... ]", Tone::Later));
             spans.push(span(WHEN_AT, "listening", Tone::Later));
+        } else if selected && let Some(input) = &s.menu.numeric_input {
+            spans.push(span(VALUE_AT, format!("[{input}_]"), Tone::Value));
+            spans.push(span(WHEN_AT, "enter FPS", Tone::Later));
         } else if let Some(e) = s.menu.edit.filter(|_| selected) {
             spans.push(span(VALUE_AT, format!("< {} >", control_choice_text(item, e)), Tone::Value));
             spans.push(span(WHEN_AT, when, when_tone));
@@ -813,15 +960,19 @@ fn show_controls(s: &State) {
     }
 
     rows.push(rule());
-    let about_text = list.get(at).map_or("", |&item| control_row_view(item).3);
+    let about_text = list.get(at).map_or("", |&item| control_row_view(item, s).3);
     let mut about = wrap(about_text, (COLUMNS - 2) as usize);
     about.resize(ABOUT_ROWS, String::new());
     for line in about.into_iter().take(ABOUT_ROWS) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
     }
 
-    let effect_text = if s.menu.rebind.is_some() {
+    let effect_text = if s.menu.numeric_input.is_some() {
+        "Type 30-1000 FPS. Backspace edits; Enter saves; Esc cancels.".to_owned()
+    } else if s.menu.rebind.is_some() {
         "Press any keyboard key or Mouse1..Mouse5 to bind. Esc cancels; Delete clears.".to_owned()
+    } else if matches!(list.get(at), Some(ControlRow::DynamicMfgTarget | ControlRow::DynamicMfgTargetFps)) {
+        "Saves to settings.ini and applies immediately to Dynamic MFG.".to_owned()
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         format!("Default: {}. Applies immediately and saves to bindings.ini.", mnk::CONTROLS[i].default_text)
     } else {
@@ -832,7 +983,7 @@ fn show_controls(s: &State) {
     for line in effect.into_iter().take(EFFECT_ROWS) {
         rows.push(row(
             Band::Plain,
-            vec![span(1, line, if s.menu.rebind.is_some() { Tone::Later } else { Tone::Now })],
+            vec![span(1, line, if s.menu.rebind.is_some() || s.menu.numeric_input.is_some() { Tone::Later } else { Tone::Now })],
         ));
     }
 
@@ -856,7 +1007,9 @@ fn show_controls(s: &State) {
     };
     rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
     rows.push(rule());
-    let hints = if s.menu.rebind.is_some() {
+    let hints = if s.menu.numeric_input.is_some() {
+        "Type FPS   Backspace erase   Enter save   Esc cancel"
+    } else if s.menu.rebind.is_some() {
         "Press key or Mouse1-5   Esc cancel   Delete clear"
     } else if s.menu.edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
@@ -1105,5 +1258,24 @@ mod tests {
             assert!(def.about.starts_with("Experimental"), "{key}");
             assert!(def.label.chars().count() < usize::from(VALUE_AT - LABEL_AT), "{key}");
         }
+    }
+
+    #[test]
+    fn dynamic_mfg_fps_input_accepts_keyboard_and_numpad_digits() {
+        let mut input = String::new();
+        edit_dynamic_mfg_fps(&mut input, b"120");
+        assert_eq!(parse_dynamic_mfg_fps(&input), Some(120));
+
+        edit_dynamic_mfg_fps(&mut input, &[0x08, 0x08, 0x08, 0x60]);
+        assert_eq!(input, "0");
+        assert_eq!(parse_dynamic_mfg_fps(&input), None);
+
+        input.clear();
+        edit_dynamic_mfg_fps(&mut input, &[b'1', b'0', b'0', b'0', b'1']);
+        assert_eq!(input, "1000");
+        assert_eq!(parse_dynamic_mfg_fps(&input), Some(1000));
+        assert_eq!(parse_dynamic_mfg_fps("29"), None);
+        assert_eq!(parse_dynamic_mfg_fps("1001"), None);
+        assert_eq!(parse_dynamic_mfg_fps(""), None);
     }
 }

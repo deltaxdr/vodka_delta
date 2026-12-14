@@ -93,6 +93,10 @@ Choose **Performance overlay size** in **Graphics** or **F10 → Picture** to re
 
 **XeSS frame generation** — Install **Intel XeSS** under **Runtimes**, set **Frame generation** to **2x**, then select **XeSS** as the **Frame generator** on NVIDIA or AMD. Restart the game. You can keep DLSS as your upscaler. This selects Intel’s swap chain and skips MFG Unlocker. It does not load a separate XeSS engine from an external SM86 pack.
 
+**GeForce RTX 50 Series:** With a compatible NVIDIA driver and Streamline runtime, select **5×**, **6×**, or **Dynamic** in the launcher or in **F10 → Frame generation**. For Dynamic, choose **Monitor Refresh Rate** or **Custom** (30–1000 output FPS) in the launcher's **Settings → Upscaling & Frame Gen** and restart after changing the target. Streamline targets monitor refresh when VSync is active. The game's FPS cap still controls the base frame rate.
+
+For command-line launches, use `frame_generation = dynamic` in `settings.ini`. Set `LARP_DLSS_DYNAMIC_TARGET_FPS` to a custom target or leave it unset for monitor refresh. Dynamic requires driver 595.41 or later, and VODKA also checks Streamline's reported support. If Dynamic is unavailable, you can still select a supported fixed multiplier. Use the NVIDIA app's application-controlled multiplier when testing VODKA's settings.
+
 FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
 
 ### PC Setup
