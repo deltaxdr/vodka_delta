@@ -42,6 +42,9 @@ pub const ACTION_KEYS: &[&str] = &[
     "AircraftYawRight",
     "AircraftPitchForward",
     "AircraftPitchBack",
+    "AircraftRollLeft",
+    "AircraftRollRight",
+    "AircraftFire",
     "AircraftGear",
     "Focus",
     "RightStickMouse",
@@ -62,6 +65,7 @@ pub const SINGLE_KEY_ACTIONS: &[&str] = &[
     "Handbrake",
     "AircraftYawLeft",
     "AircraftYawRight",
+    "AircraftFire",
     "AircraftGear",
     "RightStickMouse",
 ];
@@ -80,6 +84,9 @@ const BACKFILL_ACTIONS: &[&str] = &[
     "AircraftYawRight",
     "AircraftPitchForward",
     "AircraftPitchBack",
+    "AircraftRollLeft",
+    "AircraftRollRight",
+    "AircraftFire",
     "AircraftGear",
     "Focus",
     "RightStickMouse",
@@ -150,6 +157,9 @@ impl Default for Bindings {
             ("AircraftYawRight", &["E"][..]),
             ("AircraftPitchForward", &["Shift"][..]),
             ("AircraftPitchBack", &["Ctrl"][..]),
+            ("AircraftRollLeft", &[][..]),
+            ("AircraftRollRight", &[][..]),
+            ("AircraftFire", &[][..]),
             ("AircraftGear", &["G"][..]),
             ("Focus", &["CapsLock", "Mouse4"][..]),
             ("RightStickMouse", &["Alt"][..]),
@@ -625,6 +635,9 @@ pub fn format_ini(b: &Bindings) -> String {
         "AircraftYawRight",
         "AircraftPitchForward",
         "AircraftPitchBack",
+        "AircraftRollLeft",
+        "AircraftRollRight",
+        "AircraftFire",
         "AircraftGear",
         "Focus",
         "RightStickMouse",
@@ -820,6 +833,9 @@ mod tests {
         for b in [defaults, parse("MoveUp = Z\nMoveDown = S").unwrap()] {
             assert_eq!(b.keys["AircraftPitchForward"], ["Shift"]);
             assert_eq!(b.keys["AircraftPitchBack"], ["Ctrl"]);
+            assert!(b.keys["AircraftRollLeft"].is_empty());
+            assert!(b.keys["AircraftRollRight"].is_empty());
+            assert!(b.keys["AircraftFire"].is_empty());
             assert_eq!(b.keys["AircraftGear"], ["G"]);
             assert_eq!(parse(&format_ini(&b)).unwrap().keys, b.keys);
         }
@@ -836,6 +852,15 @@ mod tests {
         assert!(partial.keys["AircraftPitchBack"].is_empty());
         assert!(partial.keys["AircraftGear"].is_empty());
         assert_eq!(parse(&format_ini(&partial)).unwrap(), partial);
+
+        let aircraft = parse(
+            "AircraftRollLeft = Num4\nAircraftRollRight = Num6\nAircraftFire = Space",
+        )
+        .unwrap();
+        assert_eq!(aircraft.keys["AircraftRollLeft"], ["Num4"]);
+        assert_eq!(aircraft.keys["AircraftRollRight"], ["Num6"]);
+        assert_eq!(aircraft.keys["AircraftFire"], ["Space"]);
+        assert_eq!(parse(&format_ini(&aircraft)).unwrap(), aircraft);
     }
 
     #[test]
