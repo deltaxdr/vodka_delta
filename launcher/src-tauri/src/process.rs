@@ -307,6 +307,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_XESS_FG",
     "LARP_MFG_UNLOCKER",
     "LARP_DLSS_PRESET",
+    "LARP_DLSS_DYNAMIC_TARGET_FPS",
     "LARP_DLSS_INT8",
     "LARP_DLSS_INT8_DIR",
     "LARP_OWNED",
@@ -465,6 +466,14 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
 
     let launch = &config.launch;
+    if kind == Kind::Play {
+        let target_fps = match launch.dynamic_mfg_target {
+            config::DynamicMfgTarget::Monitor => 0,
+            config::DynamicMfgTarget::Custom => launch.dynamic_mfg_target_fps,
+        };
+        child.env("LARP_DLSS_DYNAMIC_TARGET_FPS", target_fps.to_string());
+    }
+
     let saved_settings = crate::settings::load(&paths.data_dir).unwrap_or_default();
     let xess_fg_mult = if saved_settings
         .get("frame_generator")
@@ -2190,7 +2199,14 @@ mod tests {
             },
             ..Default::default()
         };
+        let default_child = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert!(default_child.get_envs().any(|(key, value)| {
+            key == "LARP_DLSS_DYNAMIC_TARGET_FPS" && value == Some(std::ffi::OsStr::new("0"))
+        }));
+
         let launch = &mut config.launch;
+        launch.dynamic_mfg_target = config::DynamicMfgTarget::Custom;
+        launch.dynamic_mfg_target_fps = 120;
         launch.resolution = "1920x1080".into();
         launch.dlss_preset = "k".into();
         launch.dlss_int8 = "m-int8".into();
@@ -2206,6 +2222,9 @@ mod tests {
         launch.dstorage_cache_gb = Some(4);
         launch.gpu_crash_diagnostics = true;
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert!(child.get_envs().any(|(key, value)| {
+            key == "LARP_DLSS_DYNAMIC_TARGET_FPS" && value == Some(std::ffi::OsStr::new("120"))
+        }));
         let set: Vec<String> = child
             .get_envs()
             .filter(|(_, value)| value.is_some())

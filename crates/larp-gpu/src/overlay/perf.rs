@@ -710,7 +710,7 @@ mod sampler {
             let each = crate::dlssfg::generated_each();
             let xess = crate::xefg::status().map(|(_, shown_each)| shown_each);
             let shown = match (self.presents.front(), self.presents.back()) {
-                (Some(&(t0, c0)), Some(&(t1, c1))) if (each > 0 || xess.is_some()) && t1 > t0 => {
+                (Some(&(t0, c0)), Some(&(t1, c1))) if (each > 0 || crate::dlssfg::dynamic_running() || xess.is_some()) && t1 > t0 => {
                     let rate = (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64();
                     Some(match xess {
                         Some(shown_each) => rate * f64::from(shown_each),
@@ -757,6 +757,12 @@ mod sampler {
                 }
                 return Panel { columns: COLUMNS, rows };
             }
+            rows.push(line("frame gen", frame_generation_label(
+                crate::xefg::status().map(|(_, multiplier)| multiplier),
+                crate::dlssfg::running(),
+                crate::dlssfg::dynamic_running(),
+                crate::dlssfg::generated_each(),
+            ), Tone::Value));
             // The frames' times, a bar each, the top of the graph the
             // longest (at least 33.3 ms, a frame at 30 fps); one more than
             // half again as long as the median is a hitch.
@@ -839,6 +845,24 @@ mod sampler {
         }
     }
 
+    fn frame_generation_label(
+        xess_multiplier: Option<u32>,
+        running: Option<crate::dlssfg::Generator>,
+        dynamic: bool,
+        generated_each: u32,
+    ) -> String {
+        if let Some(multiplier) = xess_multiplier {
+            return format!("XeSS {multiplier}x");
+        }
+        match running {
+            Some(crate::dlssfg::Generator::Dlss) if dynamic => {
+                format!("DLSS Dynamic {}x", generated_each.saturating_add(1))
+            }
+            Some(generator) => format!("{} {}x", generator.name(), generated_each.saturating_add(1)),
+            None => "Off".to_owned(),
+        }
+    }
+
     /// Formats 1–2 compact Reflex 2 Frame Warp rows guaranteed to fit in [`COLUMNS`] (30).
     fn framewarp_rows(fw: crate::framewarp::OverlayStats) -> Vec<(&'static str, String, Tone)> {
         let mut out = Vec::with_capacity(2);
@@ -906,6 +930,16 @@ mod sampler {
             s.times.clone_from(&s.minute);
             let panel = s.panel();
             assert_eq!(panel.rows[0].spans[0].text, "40");
+        }
+
+        #[test]
+        fn frame_generation_row_shows_the_active_multiplier() {
+            use crate::dlssfg::Generator;
+
+            assert_eq!(frame_generation_label(None, Some(Generator::Dlss), true, 2), "DLSS Dynamic 3x");
+            assert_eq!(frame_generation_label(None, Some(Generator::Fsr), false, 1), "FSR 2x");
+            assert_eq!(frame_generation_label(Some(4), None, false, 0), "XeSS 4x");
+            assert_eq!(frame_generation_label(None, None, false, 0), "Off");
         }
 
         #[test]

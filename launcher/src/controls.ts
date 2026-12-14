@@ -82,6 +82,22 @@ const pairChoices = (...values: string[]): [string, string][] => values.map(v =>
 
 export const launchFields: LaunchFieldMeta[] = [
   {
+    key: 'dynamicMfgTarget',
+    label: 'Dynamic MFG Target',
+    description: 'Match the monitor hosting the game, or set a custom output FPS. With VSync, Streamline uses monitor refresh. Applies on next launch.',
+    control: 'segmented',
+    choices: [['monitor', 'Monitor Refresh Rate'], ['custom', 'Custom']],
+  },
+  {
+    key: 'dynamicMfgTargetFps',
+    label: 'Dynamic MFG Target FPS',
+    description: 'Target output frame rate including generated frames. Applies on next launch.',
+    control: 'integer',
+    unit: 'FPS',
+    min: 30,
+    max: 1000,
+  },
+  {
     key: 'console',
     label: 'Console Profile',
     description: 'Series S uses less video memory. Series X shows more detail.',
@@ -494,6 +510,8 @@ export const upscalingTabFields: string[] = [
   'upscaler_sharpening',
   'frame_generation',
   'frame_generator',
+  'dynamicMfgTarget',
+  'dynamicMfgTargetFps',
   'useMfgUnlocker',
   'reflex',
 ]
@@ -537,8 +555,8 @@ export const friendlyDescriptions: Record<string, string> = {
   ray_reconstruction: 'Uses DLSS to reduce noise in reflections and lighting.',
   upscaler_sharpening: 'Adjusts edge sharpness after upscaling.',
   upscaler_sharpener: 'NIS is the default DLSS sharpener and can emphasize bright-edge halos and bloom. RCAS is more restrained; CAS brings out fine detail.',
-  frame_generation: 'Adds extra frames for smoother motion.',
-  frame_generator: 'DLSS needs an RTX card. FSR works on most GPUs.',
+  frame_generation: 'Adds extra frames for smoother motion. DLSS 5×, 6× and Dynamic require a GeForce RTX 50 Series GPU and compatible driver.',
+  frame_generator: 'DLSS needs an RTX card. FSR works on most GPUs. Dynamic MFG uses the DLSS frame generator.',
   reflex: 'Reduces the delay between input and what you see.',
   texture_detail: 'Lower this if you run out of video memory.',
   motion_blur: 'Blurs movement to make it look smoother.',
@@ -610,6 +628,9 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '2x', label: '2×' },
     { value: '3x', label: '3×' },
     { value: '4x', label: '4×' },
+    { value: '5x', label: '5×' },
+    { value: '6x', label: '6×' },
+    { value: 'dynamic', label: 'Dynamic' },
   ],
   frame_generator: [
     { value: 'default', label: 'Auto' },

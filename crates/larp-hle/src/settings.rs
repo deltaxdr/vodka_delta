@@ -30,7 +30,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use larp_game::hooks::SettingsManager;
-use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
+use larp_game::settings::{BLOCK_SIZE, DYNAMIC_FRAME_GENERATION, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input,
@@ -58,6 +58,49 @@ struct Opt {
     /// The environment's value, when a variable fixes the option: its text
     /// and the number.
     env: Option<(String, f64)>,
+}
+
+fn apply_dynamic_mfg_settings(path: &Path, file: &file::File) {
+    let target = file
+        .entries()
+        .filter(|entry| entry.key == "dynamic_mfg_target")
+        .map(|entry| entry.value)
+        .last();
+    let fps_value = file
+        .entries()
+        .filter(|entry| entry.key == "dynamic_mfg_target_fps")
+        .map(|entry| entry.value)
+        .last();
+    let fps = fps_value.and_then(|value| {
+        value
+            .parse::<u32>()
+            .ok()
+            .filter(|fps| {
+                (larp_game::settings::DYNAMIC_MFG_MIN_FPS
+                    ..=larp_game::settings::DYNAMIC_MFG_MAX_FPS)
+                    .contains(fps)
+            })
+            .or_else(|| {
+                tracing::warn!(
+                    path = %path.display(),
+                    value,
+                    "settings: invalid dynamic_mfg_target_fps; expected 30 to 1000, launcher target is kept"
+                );
+                None
+            })
+    });
+    let current = larp_gpu::dlssfg::dynamic_target_fps();
+    let custom_fps = fps.unwrap_or(if current == 0 { 120 } else { current });
+    match target {
+        Some("monitor") => larp_gpu::dlssfg::set_dynamic_target_fps(0),
+        Some("custom") => larp_gpu::dlssfg::set_dynamic_target_fps(custom_fps),
+        Some(other) => tracing::warn!(
+            path = %path.display(),
+            value = other,
+            "settings: invalid dynamic_mfg_target; launcher target is kept"
+        ),
+        None => {}
+    }
 }
 
 impl Opt {
@@ -229,12 +272,14 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::Reflex => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         Target::FrameWarp => larp_gpu::framewarp::Mode::parse(&text).map(|m| f64::from(m as u8)),
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
-        // to each frame, 3 two, 4 three.
+        // to each frame, 3 through 6 name the fixed multiplier.
         Target::FrameGeneration => match text.trim() {
             "0" => Some(0.0),
             "1" | "2" => Some(1.0),
             "3" => Some(2.0),
             "4" => Some(3.0),
+            "5" => Some(4.0),
+            "6" => Some(5.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // One of the title's sizes, by its text (`2560x1440`).
@@ -289,7 +334,12 @@ fn ours(target: Target, value: Option<f64>) {
             value.unwrap_or(0.0) as u8,
         )),
         Target::FrameGeneration => {
-            larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
+            let count = value.unwrap_or(0.0) as u32;
+            if count == DYNAMIC_FRAME_GENERATION {
+                larp_gpu::dlssfg::ask_dynamic();
+            } else {
+                larp_gpu::dlssfg::ask(count);
+            }
         }
         Target::Upscaler => larp_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
@@ -391,12 +441,34 @@ fn save_choice(
     def: &Setting,
     value: &str,
 ) -> std::io::Result<()> {
+    save_values(path, file, &[(def.key, value, def.page)])
+}
+
+fn save_menu_values(
+    path: &Path,
+    file: &mut file::File,
+    values: &[(&str, &str)],
+) -> std::io::Result<()> {
+    let updates: Vec<_> = values
+        .iter()
+        .map(|&(key, value)| (key, value, larp_game::settings::Page::Picture))
+        .collect();
+    save_values(path, file, &updates)
+}
+
+fn save_values(
+    path: &Path,
+    file: &mut file::File,
+    values: &[(&str, &str, larp_game::settings::Page)],
+) -> std::io::Result<()> {
     let previous = read_settings(path)?;
     let mut pending = match &previous {
         Some(text) => file::File::parse(text),
         None => file::File::parse(&file.text()),
     };
-    pending.set(def.key, value, def.page);
+    for &(key, value, page) in values {
+        pending.set(key, value, page);
+    }
     save(path, previous.as_deref(), &pending.text())?;
     *file = pending;
     Ok(())
@@ -431,6 +503,7 @@ pub fn load(path: PathBuf) {
         }
     };
     let file = file::File::parse(&text);
+    apply_dynamic_mfg_settings(&path, &file);
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
         .map(|def| Opt {
@@ -449,6 +522,9 @@ pub fn load(path: PathBuf) {
         );
     }
     for e in file.entries() {
+        if matches!(e.key, "dynamic_mfg_target" | "dynamic_mfg_target_fps") {
+            continue;
+        }
         let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
             tracing::warn!(
                 "settings: {} line {}: unknown key `{}`, ignored",
